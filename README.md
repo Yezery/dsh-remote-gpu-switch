@@ -218,6 +218,14 @@ sh tools/check-command.sh      # the probe command survives sh and bash
 
 ## Changelog
 
+### 1.4.3
+
+- Turning auto sampling back on could leave the host timer stuck: a paused request aged the
+  idle clock, the timer armed by the next request died one interval later, and nothing polled
+  again. Explicit asks (a toggle, the refresh button, a resume) now re-arm the timer and reset
+  the idle clock; routine polls keep it armed without resetting it. A user ask that lands while
+  a read is in flight is followed up instead of dropped.
+
 ### 1.4.2
 
 - README caught up with the code: the watchdog row in *Cost and controls*, a table of what the

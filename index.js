@@ -279,6 +279,8 @@ export function apply(ctx, config) {
   // for a reading (the panel's refresh button, the agent tool) still works —
   // that request is the ask.
   let autoSampling = true
+  // Whether the request being served is a user ask (vs a routine poll).
+  let explicitAsk = false
 
   /** One sample holder per machine (`local`, `remote:user@host:port`) or the legacy active machine. */
   const contexts = new Map()
@@ -568,6 +570,8 @@ export function apply(ctx, config) {
         context.timer = null
         return
       }
+      // Time-driven: it never touches lastRequestAt, or a timer could keep
+      // itself alive and never idle out.
       if (autoSampling && context.target) void probe(context, context.target)
     }, settings.intervalMs)
     if (typeof context.timer.unref === 'function') context.timer.unref()
@@ -614,25 +618,33 @@ export function apply(ctx, config) {
    */
   async function serve(context, target) {
     const now = Date.now()
+    const asked = explicitAsk
+    explicitAsk = false
     context.target = target
-    context.lastRequestAt = now
     context.requests += 1
     lastContext = context
-    // A host timer only runs while there is real auto sampling; a request that
-    // arrives with the switch on re-arms it if it had stopped.
-    if (!autoSampling && context.timer !== null) {
-      clearInterval(context.timer)
-      context.timer = null
+    if (asked) {
+      context.lastRequestAt = now
+      // Re-arm the host timer when the switch is on; a paused machine drops it.
+      if (!autoSampling) {
+        if (context.timer !== null) {
+          clearInterval(context.timer)
+          context.timer = null
+        }
+      } else {
+        ensureTimer(context)
+      }
     } else if (autoSampling) {
+      // A routine poll from a mounted surface still keeps the host cadence
+      // armed, but it does not reset the idle clock.
       ensureTimer(context)
     }
     const stale = context.updatedAt === 0 || now - context.updatedAt > settings.intervalMs
     if (!autoSampling) {
-      // Off means no cadence, not no reading: a request that arrives here is a
-      // user asking (a panel refresh), so the first one takes a fresh sample and
-      // later polls of the same machine serve it without a probe.
+      // Off means no cadence: a request that arrives here is a user asking (a
+      // panel refresh), and only a stale reading takes a fresh sample.
       context.hint = 'Auto sampling is off; this reading is from the last refresh.'
-      if (context.updatedAt === 0) await probe(context, target)
+      if (stale) await probe(context, target)
       return snapshot(context)
     }
     if (stale) {
@@ -658,6 +670,10 @@ export function apply(ctx, config) {
           if (cpuFlag === '1' || cpuFlag === '0') cpuWanted = cpuFlag === '1'
           const autoFlag = url.searchParams.get('auto')
           if (autoFlag === '1' || autoFlag === '0') autoSampling = autoFlag === '1'
+          // The client marks its non-poll requests (refresh button, resume,
+          // settings): only those re-arm the host timer or reset its idle
+          // clock, so a timer can never keep itself alive.
+          if (url.searchParams.get('ask') === '1') explicitAsk = true
           if (sessionId) {
             const target = resolveTarget(sessionId)
             body = await serve(contextFor(target.key), target)

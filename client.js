@@ -587,12 +587,23 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const refresh = async () => {
-        if (state.refreshing) return
+      /**
+       * One read; `ask` marks a user ask (refresh button, resume, settings).
+       * A request that was already in flight when the user asked is followed up
+       * by one more read, otherwise the ask would be dropped and the panel would
+       * keep a paused reading.
+       */
+      let pendingAsk = false
+      const refresh = async (ask = false) => {
+        if (state.refreshing) {
+          if (ask) pendingAsk = true
+          return
+        }
         state.refreshing = true
         try {
           const { showCpu, sampling } = settingsDraft.get()
           const query = `?cpu=${showCpu ? '1' : '0'}${sampling === false ? '&auto=0' : ''}`
+            + (ask ? '&ask=1' : '')
             + (key ? `&sessionId=${encodeURIComponent(key)}` : '')
           const response = await fetch(apiPath(`/dsh-remote-gpu-switch/gpu${query}`), {
             headers: { accept: 'application/json' },
@@ -607,6 +618,10 @@ window.__ModuleLoader__.load({
         } finally {
           state.refreshing = false
           notify(true)
+          if (pendingAsk) {
+            pendingAsk = false
+            void refresh(true).then(schedule)
+          }
         }
       }
 
@@ -632,7 +647,7 @@ window.__ModuleLoader__.load({
           if (on) {
             // Catch up: a mounted surface that lost its timer (toggled off, or
             // a request that failed while off) resumes the cadence here.
-            if (subscribers.size > 0 && state.timer === null) void refresh().then(schedule)
+            if (subscribers.size > 0 && state.timer === null) void refresh(true).then(schedule)
             return
           }
           if (state.timer !== null) {
@@ -655,7 +670,7 @@ window.__ModuleLoader__.load({
         ensureRunning() {
           if (subscribers.size === 0 || state.timer !== null) return
           if (settingsDraft.get().sampling === false) return
-          void refresh().then(schedule)
+          void refresh(true).then(schedule)
         },
         refresh,
         get() {
@@ -709,7 +724,7 @@ window.__ModuleLoader__.load({
         // costs one cached GET, not a probe.
         const current = store.get().snapshot
         const age = current && current.updatedAt ? Date.now() - current.updatedAt : Infinity
-        if (age > FRESH_MS) void store.refresh()
+        if (age > FRESH_MS) void store.refresh(true)
         const unsubscribe = store.subscribe((snapshot, failure) => setState({ snapshot, failure }))
         // A mounted surface with no timer is a stalled view. Arm the cadence
         // when auto sampling is on, and keep checking: this watchdog turns a
@@ -721,7 +736,7 @@ window.__ModuleLoader__.load({
           clearInterval(heartbeat)
         }
       }, [key, active, pageVisible])
-      return { state, reload: () => storeFor(key).refresh() }
+      return { state, reload: () => storeFor(key).refresh(true) }
     }
 
     /**

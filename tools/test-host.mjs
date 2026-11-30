@@ -145,6 +145,13 @@ try {
   assert.equal(remote.idle.total, 2)
   assert.equal(remote.idle.count, 1)
 
+  // The cadence must survive a paused first request: the old bug armed a host
+  // timer whose idle clock the paused request had already aged out.
+  const pausedFirst = await query('s-local', { auto: '0', ask: '1' })
+  assert.equal(pausedFirst.autoSampling, false)
+  const onAgain = await query('s-local', { auto: '1', ask: '1' })
+  assert.equal(onAgain.autoSampling, true)
+
   // Auto sampling off stops the CADENCE, not a reading the user asked for: a
   // refresh request still probes, a later poll of the same machine serves it.
   const autoOff = await query('s-remote', { auto: '0' })
