@@ -216,9 +216,15 @@ sh tools/check-command.sh      # the probe command survives sh and bash
 | `market-entry/` | the catalog entry submitted upstream |
 | `cordis.patch.yml` | the plugin row and its tunables |
 
+### 1.4.4
+
+- A probe could report "rw_exec is not available for this session" while dsh-remote was in
+  fact installed (a per-scope registry lookup that came back empty around a reload). The
+  lookup now tries the admitted set, the unscoped view and `get`, treats a miss as a loading
+  state and retries on a 3 s timer for a few rounds before showing a failure.
+
 ## Changelog
 
-### 1.4.3
 
 - Turning auto sampling back on could leave the host timer stuck: a paused request aged the
   idle clock, the timer armed by the next request died one interval later, and nothing polled

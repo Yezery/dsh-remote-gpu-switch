@@ -57,7 +57,9 @@ const rwExec = {
 }
 const tools = {
   register(definition) { registeredTool = definition; return () => {} },
-  executable(name, agent) { return name === 'rw_exec' && agent ? rwExec : undefined },
+  // Only the UNSCOPED lookup answers: the registry can be empty per scope for a
+  // moment (host reload, admitted set), which must not be reported as "missing".
+  executable(name) { return name === 'rw_exec' ? rwExec : undefined },
   async execute() { throw new Error('the plugin must not route rw_exec through tools.execute') },
 }
 

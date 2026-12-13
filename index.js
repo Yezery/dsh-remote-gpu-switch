@@ -281,6 +281,9 @@ export function apply(ctx, config) {
   let autoSampling = true
   // Whether the request being served is a user ask (vs a routine poll).
   let explicitAsk = false
+  // Consecutive probes that could not find `rw_exec`; a short streak is treated
+  // as a host reload, not as a broken install.
+  let rwMissing = 0
 
   /** One sample holder per machine (`local`, `remote:user@host:port`) or the legacy active machine. */
   const contexts = new Map()
@@ -315,6 +318,7 @@ export function apply(ctx, config) {
       lastRequestAt: 0,
       timer: null,
       inFlight: null,
+      retry: null,
     }
   }
 
@@ -336,6 +340,10 @@ export function apply(ctx, config) {
       if (context.timer !== null) {
         clearInterval(context.timer)
         context.timer = null
+      }
+      if (context.retry !== null) {
+        clearTimeout(context.retry)
+        context.retry = null
       }
     }
     try { abort.abort() } catch { /* already aborted */ }
@@ -495,13 +503,18 @@ export function apply(ctx, config) {
             throw new Error('session is not live — reopen the workspace session to probe its remote host')
           }
           // The registry looks the tool up by the agent's SCOPE KEY, so pass
-          // the agent itself, never its id.
-          const tool = typeof ctx.tools.executable === 'function'
-            ? ctx.tools.executable('rw_exec', target.agent)
-            : undefined
+          // the agent itself, never its id. The lookup can come back empty for
+          // reasons that have nothing to do with dsh-remote (a host reload, a
+          // step's admitted set): retry with the admitted set and then with the
+          // registry's unscoped view before blaming the install.
+          const tool = resolveTool('rw_exec', target.agent, undefined)
           if (!tool) {
-            throw new Error('rw_exec is not available for this session — install and enable dsh-remote')
+            rwMissing += 1
+            // Give the host a few cycles to finish reloading its plugins before
+            // painting a failure that would stick.
+            throw new Error('rw_exec is not available yet (dsh-remote may still be loading) — retrying automatically')
           }
+          rwMissing = 0
           // Call the tool body directly. Going through `ctx.tools.execute` would
           // re-run a batch WITHOUT the call ever being logged as `tool/call` in
           // the session, which is exactly what the auto-review gate rejects
@@ -542,6 +555,7 @@ export function apply(ctx, config) {
             text = result.content.map((block) => (block && block.type === 'text' ? block.text : '')).join('\n')
           }
         }
+        rwMissing = 0
         const parsed = parseGpuOutput(text)
         applyParsed(context, parsed, target, cpu || parsed.cpu || parseCpuSection(splitSections(text).cpu ?? []))
       } catch (error) {
@@ -550,6 +564,14 @@ export function apply(ctx, config) {
         const own = error instanceof Error ? error.message : String(error)
         const cause = error?.cause instanceof Error ? error.cause.message : null
         const failure = describeFailure(cause ? `${own} (${cause})` : own)
+        if (/rw_exec is not available/.test(own) && rwMissing <= 6) {
+          // A reload or a momentarily scoped lookup: keep whatever reading we
+          // had and try again in a moment instead of painting a red card.
+          if (context.updatedAt > 0) context.status = 'ok'
+          context.hint = 'dsh-remote is still loading; retrying…'
+          retrySoon(context, target)
+          return
+        }
         context.status = 'error'
         context.error = failure.message
         context.hint = failure.hint
@@ -559,6 +581,60 @@ export function apply(ctx, config) {
       }
     })()
     return context.inFlight
+  }
+
+  /**
+   * Find a tool the way the registry itself would, trying harder each time.
+   *
+   * `executable(name, agent)` is the authoritative per-scope view, but it returns
+   * nothing when the calling step has no admitted set or the registry is between
+   * reloads. The plain `get` then covers the unscoped view. Either way the caller
+   * gets the definition (its `execute` body runs under dsh-remote's own host
+   * resolution via `exec.agent`).
+   *
+   * @param {string} name - tool name, e.g. `rw_exec`.
+   * @param {object} agent - the calling session's agent.
+   * @param {object} [toolSet] - the admitted set, when one was seen.
+   * @returns {object|undefined} the tool definition.
+   */
+  function resolveTool(name, agent, toolSet) {
+    const registry = ctx.tools
+    if (!registry) return undefined
+    const tries = []
+    if (typeof registry.executable === 'function') {
+      tries.push(() => registry.executable(name, agent))
+      if (toolSet) tries.push(() => registry.executable(name, agent, toolSet))
+      tries.push(() => registry.executable(name))
+    }
+    if (typeof registry.get === 'function') {
+      tries.push(() => registry.get(name, agent))
+      tries.push(() => registry.get(name))
+    }
+    for (const attempt of tries) {
+      try {
+        const found = attempt()
+        if (found && typeof found.execute === 'function') return found
+      } catch {
+        /* a lookup that throws is one more miss, not a fatal */
+      }
+    }
+    return undefined
+  }
+
+  /**
+   * Re-probe one machine once, shortly, without waiting for the cadence.
+   * @param {object} context - sample holder.
+   * @param {object} target - its machine.
+   */
+  function retrySoon(context, target) {
+    if (context.retry !== null) return
+    context.retry = setTimeout(() => {
+      context.retry = null
+      // The streak also ages out while nothing is being asked: a host reload
+      // then gets its full allowance back.
+      void probe(context, target)
+    }, 3000)
+    if (typeof context.retry.unref === 'function') context.retry.unref()
   }
 
   /** Start a machine's refresh timer when a client starts watching it. */
