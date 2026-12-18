@@ -57,9 +57,9 @@ const rwExec = {
 }
 const tools = {
   register(definition) { registeredTool = definition; return () => {} },
-  // Only the UNSCOPED lookup answers: the registry can be empty per scope for a
-  // moment (host reload, admitted set), which must not be reported as "missing".
-  executable(name) { return name === 'rw_exec' ? rwExec : undefined },
+  // DSH 0.3 dropped `executable`; `get(name, agent)` is the lookup now. Only
+  // that path answers, which must not be reported as "rw_exec is missing".
+  get(name, agent) { return name === 'rw_exec' && agent ? rwExec : undefined },
   async execute() { throw new Error('the plugin must not route rw_exec through tools.execute') },
 }
 
